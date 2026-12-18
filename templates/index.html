@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>التعرف على الأرقام المكتوبة بخط اليد • CNN</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <div class="tag">Deep Learning • CNN • TFLite</div>
+      <h1>التعرف على الأرقام المكتوبة بخط اليد</h1>
+      <p class="subtitle">ارسم أي رقم من 0 إلى 9 بنفسك أو ارفع صورة، وشاهد توقع شبكة CNN ونسبة احتمال كل رقم (Softmax).</p>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab-btn active" data-tab="draw-panel">✏️ ارسم الرقم</button>
+      <button type="button" class="tab-btn" data-tab="upload-panel">📁 ارفع صورة</button>
+    </div>
+
+    <section id="draw-panel" class="panel active">
+      <p class="hint">ارسم رقماً واحداً كبيراً وواضحاً داخل المربع الأسود:</p>
+      <div class="canvas-wrap">
+        <canvas id="digit-canvas" width="280" height="280"></canvas>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="predict-btn" class="primary-btn">تحليل الرقم</button>
+        <button type="button" id="clear-btn" class="secondary-btn">مسح</button>
+      </div>
+    </section>
+
+    <section id="upload-panel" class="panel">
+      <form id="upload-form" method="POST" enctype="multipart/form-data">
+        <label for="image">اختر صورة لرقم مكتوب بخط اليد (PNG / JPG / BMP)</label>
+        <input id="image" name="image" type="file" accept=".png,.jpg,.jpeg,.bmp" required>
+        <button type="submit" class="primary-btn">تحليل الصورة</button>
+      </form>
+    </section>
+
+    <div id="error-box" class="error" {% if not error %}hidden{% endif %}>{{ error or '' }}</div>
+
+    <section id="result-box" class="result" {% if prediction is none %}hidden{% endif %}>
+      <div class="result-top">
+        <div class="result-main">
+          <span class="result-label">الرقم المتوقع</span>
+          <div id="predicted-digit" class="digit">{{ prediction if prediction is not none else '' }}</div>
+          <p class="confidence-text">نسبة ثقة النموذج: <strong id="confidence-val">{{ confidence if confidence is not none else '' }}%</strong></p>
+        </div>
+        <div class="preview-box">
+          <span>مدخل النموذج (28×28)</span>
+          <img id="preview-img" src="{{ preview or '' }}" alt="28x28 processed digit">
+        </div>
+      </div>
+
+      <div class="probs-section">
+        <h3>توزيع الاحتمالات (Softmax Output)</h3>
+        <div id="probs-bars" class="probs-bars">
+          {% if probabilities %}
+            {% for p in probabilities %}
+              <div class="bar-row {% if loop.index0 == prediction %}winner{% endif %}">
+                <span class="bar-label">{{ loop.index0 }}</span>
+                <div class="bar-track">
+                  <div class="bar-fill" style="width: {{ p }}%"></div>
+                </div>
+                <span class="bar-val">{{ p }}%</span>
+              </div>
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section class="info">
+      <h2>كيف يعمل النموذج؟</h2>
+      <p>يتم تحويل الصورة إلى تدرج رمادي، ثم قص الرقم وتوسيطه تلقائياً داخل إطار <strong>28×28</strong> (مطابق لتنسيق مجموعة بيانات <strong>MNIST</strong>)، وتطبيع القيم بين 0 و1، ثم تمريرها على شبكة عصبية التفافية (<strong>CNN</strong>) بصيغة <strong>TensorFlow Lite</strong> الخفيفة.</p>
+    </section>
+
+    <footer>Handwritten Digit Recognition • Deep Learning University Project</footer>
+  </main>
+
+  <script>
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const panels = document.querySelectorAll('.panel');
+    tabBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        tabBtns.forEach(b => b.classList.remove('active'));
+        panels.forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    const canvas = document.getElementById('digit-canvas');
+    const ctx = canvas.getContext('2d');
+    let drawing = false;
+    let hasStroke = false;
+
+    function resetCanvas() {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 22;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      hasStroke = false;
+    }
+    resetCanvas();
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: (clientX - rect.left) * (canvas.width / rect.width),
+        y: (clientY - rect.top) * (canvas.height / rect.height)
+      };
+    }
+
+    function startDraw(e) {
+      e.preventDefault();
+      drawing = true;
+      hasStroke = true;
+      const p = getPos(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + 0.01, p.y + 0.01);
+      ctx.stroke();
+    }
+
+    function moveDraw(e) {
+      if (!drawing) return;
+      e.preventDefault();
+      const p = getPos(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+
+    function stopDraw() {
+      drawing = false;
+      ctx.closePath();
+    }
+
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', moveDraw);
+    window.addEventListener('mouseup', stopDraw);
+    canvas.addEventListener('touchstart', startDraw, { passive: false });
+    canvas.addEventListener('touchmove', moveDraw, { passive: false });
+    window.addEventListener('touchend', stopDraw);
+
+    const errorBox = document.getElementById('error-box');
+    const resultBox = document.getElementById('result-box');
+    const predictedDigit = document.getElementById('predicted-digit');
+    const confidenceVal = document.getElementById('confidence-val');
+    const previewImg = document.getElementById('preview-img');
+    const probsBars = document.getElementById('probs-bars');
+    const predictBtn = document.getElementById('predict-btn');
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.hidden = false;
+    }
+
+    function renderResult(data) {
+      errorBox.hidden = true;
+      predictedDigit.textContent = data.prediction;
+      confidenceVal.textContent = data.confidence + '%';
+      previewImg.src = data.preview;
+      probsBars.innerHTML = data.probabilities.map((p, i) => `
+        <div class="bar-row ${i === data.prediction ? 'winner' : ''}">
+          <span class="bar-label">${i}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${p}%"></div></div>
+          <span class="bar-val">${p}%</span>
+        </div>
+      `).join('');
+      resultBox.hidden = false;
+    }
+
+    document.getElementById('clear-btn').addEventListener('click', () => {
+      resetCanvas();
+      errorBox.hidden = true;
+      resultBox.hidden = true;
+    });
+
+    predictBtn.addEventListener('click', async () => {
+      if (!hasStroke) {
+        showError('من فضلك ارسم رقماً داخل المربع أولاً.');
+        return;
+      }
+      predictBtn.disabled = true;
+      predictBtn.textContent = 'جاري التحليل...';
+      try {
+        const res = await fetch('/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: canvas.toDataURL('image/png') })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showError(data.error || 'حدث خطأ أثناء التحليل.');
+        } else {
+          renderResult(data);
+        }
+      } catch (err) {
+        showError('تعذر الاتصال بالسيرفر. جرّب مرة أخرى.');
+      } finally {
+        predictBtn.disabled = false;
+        predictBtn.textContent = 'تحليل الرقم';
+      }
+    });
+
+    document.getElementById('upload-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const formData = new FormData(e.target);
+      try {
+        const res = await fetch('/predict', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (!res.ok) {
+          showError(data.error || 'حدث خطأ أثناء تحليل الصورة.');
+        } else {
+          renderResult(data);
+        }
+      } catch (err) {
+        showError('تعذر الاتصال بالسيرفر. جرّب مرة أخرى.');
+      }
+    });
+  </script>
+</body>
+</html>
